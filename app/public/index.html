@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lease Deal Analyzer</title>
+<style>
+  :root { --ink:#1a1a1a; --line:#e2e2e2; --teal:#0f766e; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, Arial, sans-serif; color: var(--ink); max-width: 760px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 22px; margin-bottom: 2px; }
+  p.sub { color:#666; margin-top:0; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  label { display:block; font-size: 13px; margin-bottom: 4px; }
+  input { width:100%; padding:8px; border:1px solid var(--line); border-radius:8px; font-size:14px; }
+  fieldset { border:1px solid var(--line); border-radius:10px; margin:16px 0; }
+  legend { font-size:13px; color:#555; padding:0 6px; }
+  button { background:var(--teal); color:#fff; border:0; padding:11px 18px; border-radius:9px; font-size:15px; cursor:pointer; }
+  .divider { text-align:center; color:#999; margin:22px 0 12px; font-size:13px; }
+  .photobox { border:1px dashed var(--line); border-radius:10px; padding:16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  #out { margin-top:20px; }
+  .verdict { display:inline-block; padding:4px 12px; border-radius:999px; font-weight:600; text-transform:capitalize; }
+  .good{background:#dcfce7;color:#166534} .fair{background:#fef9c3;color:#854d0e} .poor{background:#fee2e2;color:#991b1b}
+  .card { border:1px solid var(--line); border-radius:10px; padding:16px; margin-top:12px; line-height:1.5; }
+  table { width:100%; border-collapse:collapse; font-size:14px; margin-top:8px; }
+  td { padding:6px 8px; border-bottom:1px solid #f0f0f0; } td:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  .muted { color:#777; font-size:13px; }
+  .chips span { display:inline-block; background:#f1f5f9; border-radius:6px; padding:2px 8px; margin:2px; font-size:12px; }
+  .err { color:#991b1b; background:#fee2e2; border-radius:8px; padding:10px; }
+</style>
+</head>
+<body>
+  <h1>Lease Deal Analyzer</h1>
+  <p class="sub">Enter the numbers from a lease quote, or upload a photo of it, and find out if it's a good deal.</p>
+
+  <div class="grid">
+    <div><label>MSRP ($)</label><input id="msrp" type="number" placeholder="38000"></div>
+    <div><label>Selling price ($)</label><input id="sellingPrice" type="number" placeholder="35500"></div>
+    <div><label>Down payment ($)</label><input id="downPayment" type="number" placeholder="2000"></div>
+    <div><label>Rebates ($)</label><input id="rebates" type="number" placeholder="0"></div>
+    <div><label>Money factor</label><input id="moneyFactor" type="number" step="0.00001" placeholder="0.00225"></div>
+    <div><label>Residual (% of MSRP, e.g. 0.58)</label><input id="residualPercent" type="number" step="0.01" placeholder="0.58"></div>
+    <div><label>Term (months)</label><input id="termMonths" type="number" placeholder="36"></div>
+    <div><label>Tax rate (e.g. 0.06625)</label><input id="taxRate" type="number" step="0.00001" placeholder="0.06625"></div>
+    <div><label>Quoted monthly ($)</label><input id="monthlyQuoted" type="number" placeholder="449"></div>
+  </div>
+
+  <fieldset><legend>Fees ($)</legend>
+    <div class="grid">
+      <div><label>Acquisition</label><input id="acquisition" type="number" placeholder="695"></div>
+      <div><label>Disposition</label><input id="disposition" type="number" placeholder="395"></div>
+      <div><label>Doc</label><input id="doc" type="number" placeholder="799"></div>
+      <div><label>Other</label><input id="other" type="number" placeholder="0"></div>
+    </div>
+  </fieldset>
+
+  <button id="go">Analyze typed numbers</button>
+
+  <div class="divider">— or —</div>
+  <div class="photobox">
+    <input id="photo" type="file" accept="image/*">
+    <button id="goPhoto">Analyze photo</button>
+    <span class="muted">Snap or upload a picture of the dealer's lease sheet.</span>
+  </div>
+
+  <div id="out"></div>
+
+<script>
+  const num = (id) => { const v = document.getElementById(id).value; return v === '' ? undefined : Number(v); };
+  const out = document.getElementById('out');
+
+  // Redraw any image onto a canvas, downsize, and re-export as JPEG.
+  // Normalizes format (webp/heic/png all become jpeg) and shrinks big photos.
+  function fileToJpegBase64(file, maxDim = 1600, quality = 0.9){
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => {
+        let w = img.naturalWidth, h = img.naturalHeight;
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        w = Math.round(w * scale); h = Math.round(h * scale);
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL('image/jpeg', quality).split(',')[1]);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image file.')); };
+      img.src = url;
+    });
+  }
+
+  function render(d){
+    if (d.error) { out.innerHTML = '<p class="err">Error: ' + d.error + (d.detail ? ' (' + d.detail + ')' : '') + '</p>'; return; }
+    const m = d.metrics || {};
+    const row = (k,v) => v==null?'':'<tr><td>'+k+'</td><td>'+v+'</td></tr>';
+    let extracted = '';
+    if (d.extracted) {
+      const e = d.extracted; const chips = [];
+      for (const k in e) { if (k!=='fees' && e[k]!=null) chips.push('<span>'+k+': '+e[k]+'</span>'); }
+      if (e.fees) for (const k in e.fees) if (e.fees[k]!=null) chips.push('<span>'+k+' fee: '+e.fees[k]+'</span>');
+      extracted = '<p class="muted" style="margin-bottom:4px">What I read from your photo:</p><div class="chips">'+chips.join('')+'</div>';
+    }
+    out.innerHTML =
+      extracted +
+      '<span class="verdict '+(d.verdict||'')+'">'+(d.verdict||'n/a')+' deal</span>'+
+      '<div class="card">'+ (d.explanation||'').replace(/\n/g,'<br>') +'</div>'+
+      '<div class="card"><table>'+
+        row('Effective APR', m.apr!=null?m.apr+'%':null)+
+        row('Base monthly', m.baseMonthly!=null?'$'+m.baseMonthly:null)+
+        row('Monthly with tax', m.monthlyWithTax!=null?'$'+m.monthlyWithTax:null)+
+        row('Total of payments', m.totalOfPayments!=null?'$'+m.totalOfPayments:null)+
+        row('Total lease cost', m.totalLeaseCost!=null?'$'+m.totalLeaseCost:null)+
+      '</table></div>';
+  }
+
+  async function post(body){
+    out.innerHTML = '<p class="muted">Analyzing...</p>';
+    try {
+      const r = await fetch('/analyze', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+      render(await r.json());
+    } catch(e){ out.innerHTML = '<p class="err">Request failed: '+e.message+'</p>'; }
+  }
+
+  document.getElementById('go').onclick = () => {
+    const lease = {
+      msrp:num('msrp'), sellingPrice:num('sellingPrice'), downPayment:num('downPayment'),
+      rebates:num('rebates'), moneyFactor:num('moneyFactor'), residualPercent:num('residualPercent'),
+      termMonths:num('termMonths'), taxRate:num('taxRate'), monthlyQuoted:num('monthlyQuoted'),
+      fees:{ acquisition:num('acquisition'), disposition:num('disposition'), doc:num('doc'), other:num('other') }
+    };
+    post({ lease });
+  };
+
+  document.getElementById('goPhoto').onclick = async () => {
+    const f = document.getElementById('photo').files[0];
+    if (!f) { out.innerHTML = '<p class="err">Pick a photo first.</p>'; return; }
+    try {
+      const imageBase64 = await fileToJpegBase64(f);
+      post({ imageBase64, imageMimeType: 'image/jpeg' });
+    } catch(e){ out.innerHTML = '<p class="err">'+e.message+'</p>'; }
+  };
+</script>
+</body>
+</html>
